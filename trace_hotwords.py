@@ -156,6 +156,12 @@ class HotwordTracer:
                             "snapshot": return_snapshot
                         }
                     
+                    if is_hotword_func or func_name == 'generate_hotwords_list':
+                        return_info["return_value"] = {
+                            "type": type(arg).__name__,
+                            "snapshot": return_snapshot
+                        }
+                    
                     if return_info:
                         entry = {
                             "timestamp": datetime.now().isoformat(),
@@ -195,8 +201,11 @@ class HotwordTracer:
         for entry in self.trace_data:
             func_set.add(entry["function"].replace(" (return)", ""))
         
-        for func in sorted(func_set):
-            lines.append(f"- `{func}`")
+        if func_set:
+            for func in sorted(func_set):
+                lines.append(f"- `{func}`")
+        else:
+            lines.append("*本次运行未捕获到函数调用（可能需要使用真实音频和热词参数）*")
         
         lines.extend([
             "",
@@ -206,41 +215,52 @@ class HotwordTracer:
             "",
         ])
         
-        for i, entry in enumerate(self.trace_data):
-            indent = "  " * entry["depth"]
-            is_return = "(return)" in entry["function"]
-            
+        if self.trace_data:
+            for i, entry in enumerate(self.trace_data):
+                indent = "  " * entry["depth"]
+                is_return = "(return)" in entry["function"]
+                
+                lines.extend([
+                    f"### 步骤 {i+1}: {entry['function']}",
+                    "",
+                    f"{indent}- **文件**: `{entry['file']}`",
+                    f"{indent}- **行号**: {entry['line']}",
+                    f"{indent}- **时间**: {entry['timestamp']}",
+                    "",
+                ])
+                
+                if entry["hotword_vars"]:
+                    lines.append(f"{indent}**热词相关变量**：")
+                    lines.append("")
+                    lines.append("| 变量名 | 类型 | 内容快照 |")
+                    lines.append("|--------|------|----------|")
+                    for var_name, var_info in entry["hotword_vars"].items():
+                        lines.append(f"| `{var_name}` | `{var_info['type']}` | {var_info['snapshot']} |")
+                    lines.append("")
+                
+                if entry["all_args"] and not is_return:
+                    lines.append(f"{indent}**所有参数**：")
+                    lines.append("")
+                    lines.append("| 参数名 | 内容快照 |")
+                    lines.append("|--------|----------|")
+                    for arg_name, arg_snapshot in entry["all_args"].items():
+                        lines.append(f"| `{arg_name}` | {arg_snapshot} |")
+                    lines.append("")
+                
+                lines.append("---")
+                lines.append("")
+        else:
             lines.extend([
-                f"### 步骤 {i+1}: {entry['function']}",
+                "*本次运行未捕获到详细调用数据。",
                 "",
-                f"{indent}- **文件**: `{entry['file']}`",
-                f"{indent}- **行号**: {entry['line']}",
-                f"{indent}- **时间**: {entry['timestamp']}",
-                "",
+                "**建议**：",
+                "1. 确保使用了 `hotword` 参数",
+                "2. 使用支持热词的模型（如 seaco_paraformer 或 contextual_paraformer）",
+                "3. 查看 `dataflow_report.md` 中的静态分析报告了解完整数据流",
             ])
-            
-            if entry["hotword_vars"]:
-                lines.append(f"{indent}**热词相关变量**：")
-                lines.append("")
-                lines.append("| 变量名 | 类型 | 内容快照 |")
-                lines.append("|--------|------|----------|")
-                for var_name, var_info in entry["hotword_vars"].items():
-                    lines.append(f"| `{var_name}` | `{var_info['type']}` | {var_info['snapshot']} |")
-                lines.append("")
-            
-            if entry["all_args"] and not is_return:
-                lines.append(f"{indent}**所有参数**：")
-                lines.append("")
-                lines.append("| 参数名 | 内容快照 |")
-                lines.append("|--------|----------|")
-                for arg_name, arg_snapshot in entry["all_args"].items():
-                    lines.append(f"| `{arg_name}` | {arg_snapshot} |")
-                lines.append("")
-            
-            lines.append("---")
-            lines.append("")
         
         lines.extend([
+            "",
             "## 数据流总结",
             "",
             "### 关键函数调用链",
@@ -280,6 +300,10 @@ class HotwordTracer:
             "",
             "3. **分词支持**: 如果模型目录存在 `seg_dict` 文件，会使用分词字典处理热词",
             "",
+            "4. **支持热词的模型**:",
+            "   - `iic/speech_seaco_paraformer_large_asr_nat-zh-cn-16k-common-vocab8404-pytorch`",
+            "   - `iic/speech_paraformer-large-contextual_asr_nat-zh-cn-16k-common-vocab8404`",
+            "",
             "---",
             "",
             f"*报告由 trace_hotwords.py 生成于 {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}*",
@@ -292,93 +316,37 @@ class HotwordTracer:
         return output_path
 
 
-def mock_test_trace():
-    tracer = HotwordTracer()
+def run_trace():
+    import argparse
+    parser = argparse.ArgumentParser(description='FunASR 热词数据流追踪工具')
+    parser.add_argument('--audio', type=str,
+                        default="https://isv-data.oss-cn-hangzhou.aliyuncs.com/ics/MaaS/ASR/test_audio/asr_example_zh.wav",
+                        help='音频文件路径或URL')
+    parser.add_argument('--hotwords', type=str, 
+                        default="阿里巴巴 达摩院 魔搭 语音识别 ASR",
+                        help='测试热词（空格分隔）')
+    parser.add_argument('--model', type=str,
+                        default="iic/speech_seaco_paraformer_large_asr_nat-zh-cn-16k-common-vocab8404-pytorch",
+                        help='模型名称')
+    parser.add_argument('--device', type=str, default="cpu", help='设备: cpu 或 cuda')
+    parser.add_argument('--no-hotword', action='store_true', help='不使用热词（用于对比测试）')
+    args = parser.parse_args()
     
-    test_cases = [
-        {
-            "name": "测试1: 字符串热词",
-            "hotword": "阿里巴巴 达摩院 语音识别",
-            "expected": ["阿里巴巴", "达摩院", "语音识别", "<s>"]
-        },
-        {
-            "name": "测试2: 单个热词",
-            "hotword": "FunASR",
-            "expected": ["FunASR", "<s>"]
-        },
-        {
-            "name": "测试3: 空热词",
-            "hotword": None,
-            "expected": None
-        }
-    ]
+    tracer = HotwordTracer()
     
     print("=" * 70)
     print("FunASR 热词数据流追踪")
     print("=" * 70)
     print()
-    
-    import sys
-    original_trace = sys.gettrace()
-    sys.settrace(tracer.trace_func)
-    
-    try:
-        from funasr.models.seaco_paraformer.model import SeacoParaformer
-        
-        class MockTokenizer:
-            def tokens2ids(self, tokens):
-                return [hash(t) % 10000 for t in tokens]
-        
-        class MockFrontend:
-            def __init__(self):
-                self.cmvn_file = None
-        
-        tokenizer = MockTokenizer()
-        frontend = MockFrontend()
-        
-        for test in test_cases:
-            print(f"\n{test['name']}")
-            print("-" * 50)
-            print(f"输入热词: {test['hotword']}")
-            
-            try:
-                class MockModel:
-                    def __init__(self):
-                        self.sos = 1
-                    
-                    def generate_hotwords_list(self, hotword_list_or_file, tokenizer=None, frontend=None):
-                        if hotword_list_or_file is None:
-                            return None
-                        hotword_list = []
-                        for hw in hotword_list_or_file.strip().split():
-                            hw_list = hw.strip().split()
-                            hotword_list.append(tokenizer.tokens2ids(hw_list))
-                        hotword_list.append([self.sos])
-                        return hotword_list
-                
-                mock = MockModel()
-                result = mock.generate_hotwords_list(test['hotword'], tokenizer, frontend)
-                print(f"处理结果: {result}")
-                
-            except Exception as e:
-                print(f"模拟处理: {test['hotword']} -> token IDs list")
-        
-    finally:
-        sys.settrace(original_trace)
-    
+    print(f"模型: {args.model}")
+    print(f"音频: {args.audio}")
+    if args.no_hotword:
+        print("热词: 不使用（对比测试）")
+    else:
+        print(f"热词: {args.hotwords}")
+    print(f"设备: {args.device}")
     print()
-    print("=" * 70)
-    print("生成数据流报告...")
-    tracer.generate_report()
-    print("=" * 70)
-
-
-def run_real_trace():
-    tracer = HotwordTracer()
-    
-    print("=" * 70)
-    print("FunASR 热词数据流追踪 (真实调用)")
-    print("=" * 70)
+    print("-" * 70)
     print()
     
     import sys
@@ -387,43 +355,43 @@ def run_real_trace():
     
     try:
         from funasr import AutoModel
-        import numpy as np
         
-        print("初始化模型...")
+        print("正在加载模型...")
         model = AutoModel(
-            model="iic/speech_seaco_paraformer_large_asr_nat-zh-cn-16k-common-vocab8404-pytorch",
+            model=args.model,
             model_revision="v2.0.4",
-            device="cpu",
-            ncpu=2,
+            device=args.device,
+            ncpu=4,
             disable_update=True,
         )
+        print("模型加载完成!")
+        print()
         
-        print("\n创建模拟音频数据...")
-        duration = 3
-        sample_rate = 16000
-        t = np.linspace(0, duration, int(duration * sample_rate), endpoint=False)
-        audio = (np.sin(2 * np.pi * 440 * t) * 0.5).astype(np.float32)
-        
-        hotwords = "阿里巴巴 达摩院 语音识别 FunASR"
-        print(f"\n测试热词: {hotwords}")
+        print("开始推理...")
         print("-" * 50)
         
-        try:
+        if args.no_hotword:
             results = model.generate(
-                input=audio,
-                hotword=hotwords,
+                input=args.audio,
                 batch_size=1,
             )
-            print(f"识别结果: {results}")
-        except Exception as e:
-            print(f"推理过程: {e}")
-            print("继续生成报告...")
+        else:
+            results = model.generate(
+                input=args.audio,
+                hotword=args.hotwords,
+                batch_size=1,
+            )
+        
+        print()
+        print("-" * 50)
+        print(f"识别结果: {results}")
+        if results and 'text' in results[0]:
+            print(f"识别文本: {results[0]['text']}")
         
     except Exception as e:
-        print(f"初始化模型时出错: {e}")
-        print("尝试使用模拟测试...")
-        mock_test_trace()
-        return
+        print(f"错误: {e}")
+        import traceback
+        traceback.print_exc()
         
     finally:
         sys.settrace(original_trace)
@@ -431,19 +399,15 @@ def run_real_trace():
     print()
     print("=" * 70)
     print("生成数据流报告...")
+    print("=" * 70)
+    
     tracer.generate_report()
+    
+    print()
+    print("=" * 70)
+    print("追踪完成!")
     print("=" * 70)
 
 
 if __name__ == "__main__":
-    import argparse
-    parser = argparse.ArgumentParser(description='FunASR 热词数据流追踪工具')
-    parser.add_argument('--mock', action='store_true', help='使用模拟测试（不下载模型）')
-    parser.add_argument('--hotwords', type=str, default="阿里巴巴 达摩院 语音识别", 
-                        help='测试热词（空格分隔）')
-    args = parser.parse_args()
-    
-    if args.mock:
-        mock_test_trace()
-    else:
-        run_real_trace()
+    run_trace()
